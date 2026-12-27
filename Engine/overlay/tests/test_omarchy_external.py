@@ -26,10 +26,13 @@ def part(name, offset, size, *, free=False, type="Linux Filesystem", uuid=None):
 
 
 class FakeDutil:
-    def __init__(self, disks, partitions, sizes):
+    def __init__(self, disks, partitions, sizes, disk_parts=None):
         self.disks = disks
         self.partitions = partitions
         self.sizes = sizes
+        self.disk_parts = disk_parts if disk_parts is not None else {
+            name: {"Content": "GUID_partition_scheme"} for name in disks
+        }
 
     def get_disk_size(self, disk):
         return self.sizes[disk]
@@ -142,6 +145,23 @@ class ExternalRootTests(unittest.TestCase):
         )
         self.assertNotEqual(digest, small["identity_digest"])
 
+    def test_free_gaps_are_not_offered_on_non_gpt_disks(self):
+        installer = SimpleNamespace(
+            sys_disk="disk0",
+            dutil=FakeDutil(
+                {"disk4": self.disks["disk4"]},
+                {"disk4": [
+                    part("disk4s1", 2 * GIB, 1 * GIB, type="EFI", uuid="AAAA-1111"),
+                    part("disk4s1", 3 * GIB, 12 * GIB, free=True, type=None),
+                ]},
+                {"disk4": 64 * GIB},
+                disk_parts={"disk4": {"Content": "FDisk_partition_scheme"}},
+            ),
+        )
+        self.assertEqual(
+            collect_external_root_targets(installer, 10 * GIB, 20 * GIB, GIB), []
+        )
+
     def test_invalid_bounds_and_geometry_fail_closed(self):
         for minimum, recommended, align in (
             (0, 20 * GIB, GIB),
@@ -162,6 +182,10 @@ class ExternalRootTests(unittest.TestCase):
             [part("disk4s1", 60 * GIB, 8 * GIB)],  # past the end of the disk
             [part("disk4s1", 1 * GIB, 8 * GIB), part("disk4s1", 10 * GIB, 8 * GIB)],
             [part("disk4s1", 1 * GIB, 0, free=True, type=None)],
+            [  # overlapping partitions
+                part("disk4s1", 1 * GIB, 8 * GIB),
+                part("disk4s2", 4 * GIB, 8 * GIB),
+            ],
         )
         for parts in cases:
             with self.subTest(parts=len(parts)):

@@ -35,6 +35,15 @@ def _align_down(value, alignment):
     return value // alignment * alignment
 
 
+def _disk_scheme(dutil, disk):
+    disk_parts = getattr(dutil, "disk_parts", None)
+    if isinstance(disk_parts, dict):
+        entry = disk_parts.get(disk)
+        if isinstance(entry, dict):
+            return entry.get("Content")
+    return None
+
+
 def external_disks(installer):
     """Whole external physical disks that are writable, sorted by disk number."""
     dutil = getattr(installer, "dutil", None)
@@ -148,8 +157,21 @@ def collect_external_root_targets(
                 if part.name in seen:
                     raise ExternalRootError(f"invalid partition map for {disk}")
                 seen.add(part.name)
+        previous_end = 0
+        for part in sorted(
+            (part for part in parts if not part.free), key=lambda part: part.offset
+        ):
+            if part.offset < previous_end:
+                raise ExternalRootError(f"invalid partition map for {disk}")
+            previous_end = part.offset + part.size
+        # `DiskUtil.get_partitions` synthesizes free gaps with GPT reserves
+        # (40 * 512 header, 34 * 512 backup); a non-GPT disk's gaps are not
+        # trustworthy, so they are never offered (same as the Swift mirror).
+        scheme = _disk_scheme(dutil, disk)
         for part in parts:
             if not part.free:
+                continue
+            if scheme != "GUID_partition_scheme":
                 continue
             length = _align_down(part.size, part_align)
             if length < minimum_root_bytes:
