@@ -222,6 +222,11 @@ public enum ExternalRootInventory {
           seen.insert(part.identifier).inserted
         else { throw ExternalRootError.invalidPartitionMap(disk.identifier) }
       }
+      guard
+        zip(disk.partitions, disk.partitions.dropFirst()).allSatisfy({
+          $0.endBytes <= $1.offsetBytes
+        })
+      else { throw ExternalRootError.invalidPartitionMap(disk.identifier) }
       for segment in segments(for: disk) where segment.isFreeSpace {
         guard case .freeSpace(let afterIdentifier, let offset, let size) = segment else { continue }
         let length = size / partAlign * partAlign
@@ -300,13 +305,19 @@ public enum ExternalRootInventory {
           )
         )
       }
+      // Fail closed: a disk whose info does not state these is left out,
+      // never treated as an external target.
+      guard let isInternal = info["Internal"] as? Bool,
+        let isWholeDisk = info["WholeDisk"] as? Bool,
+        let isWritable = info["Writable"] as? Bool
+      else { continue }
       result.append(
         ExternalDiskCandidate(
           identifier: identifier,
           sizeBytes: size,
-          isInternal: (info["Internal"] as? Bool) ?? false,
-          isWholeDisk: (info["WholeDisk"] as? Bool) ?? false,
-          isWritable: (info["Writable"] as? Bool) ?? false,
+          isInternal: isInternal,
+          isWholeDisk: isWholeDisk,
+          isWritable: isWritable,
           virtualOrPhysical: (info["VirtualOrPhysical"] as? String) ?? "",
           contentScheme: scheme,
           partitions: partitions

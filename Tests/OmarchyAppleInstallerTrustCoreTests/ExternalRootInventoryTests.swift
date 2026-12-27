@@ -197,6 +197,10 @@
           part("disk4s1", offset: 10 * gib, size: 8 * gib),
         ],
         [part("disk4s1", offset: 1 * gib, size: 0)],  // zero size
+        [  // overlapping partitions
+          part("disk4s1", offset: 1 * gib, size: 8 * gib),
+          part("disk4s2", offset: 4 * gib, size: 8 * gib),
+        ],
       ]
       for partitions in cases {
         let disks = [candidate("disk4", size: 64 * gib, partitions: partitions)]
