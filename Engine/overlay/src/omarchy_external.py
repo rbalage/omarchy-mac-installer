@@ -107,6 +107,86 @@ def external_target_identity_digest(disk, disk_size, parts, target):
     return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _validate_partition_map(disk, disk_size, parts):
+    """Validate a live partition map the same way for scan and execution."""
+    if not isinstance(parts, list) or not parts:
+        raise ExternalRootError(f"no partition map for {disk}")
+    # Free gaps are named after the preceding partition or the disk, so
+    # only real partitions must have distinct names.
+    seen = set()
+    for part in parts:
+        if (
+            not isinstance(getattr(part, "name", None), str)
+            or not PARTITION_IDENTIFIER.fullmatch(part.name)
+            or not _is_uint64(getattr(part, "offset", None))
+            or not _is_uint64(getattr(part, "size", None))
+            or part.size == 0
+            or part.offset + part.size > disk_size
+            or not isinstance(getattr(part, "free", None), bool)
+        ):
+            raise ExternalRootError(f"invalid partition map for {disk}")
+        if not part.free:
+            if part.name in seen:
+                raise ExternalRootError(f"invalid partition map for {disk}")
+            seen.add(part.name)
+    previous_end = 0
+    for part in sorted(
+        (part for part in parts if not part.free), key=lambda part: part.offset
+    ):
+        if part.offset < previous_end:
+            raise ExternalRootError(f"invalid partition map for {disk}")
+        previous_end = part.offset + part.size
+    return parts
+
+
+def verify_external_root_target(disk, disk_size, parts, target):
+    """Re-verify a planned external Root target against the live disk.
+
+    Called right before the extent is turned into the Root partition: the
+    identity digest recorded in the plan must still match the live disk and
+    its partitions, and the chosen free extent must still exist at the same
+    offset with at least the planned length. Raises ExternalRootError on any
+    mismatch and returns the target otherwise.
+    """
+    if not _is_uint64(disk_size) or disk_size == 0:
+        raise ExternalRootError(f"invalid size for {disk}")
+    _validate_partition_map(disk, disk_size, parts)
+    if not isinstance(target, dict):
+        raise ExternalRootError("invalid external root target")
+    if target.get("disk_identifier") != disk:
+        raise ExternalRootError("external root target names another disk")
+    if target.get("kind") != "free":
+        raise ExternalRootError("unsupported external root target kind")
+    source = target.get("source_identifier")
+    offset = target.get("offset_bytes")
+    length = target.get("length_bytes")
+    if not isinstance(source, str) or not PARTITION_IDENTIFIER.fullmatch(source):
+        raise ExternalRootError("invalid external root target source")
+    if not _is_uint64(offset) or not _is_uint64(length) or length == 0:
+        raise ExternalRootError("invalid external root extent")
+    if offset + length > disk_size:
+        raise ExternalRootError("external root extent past the disk")
+    if not any(
+        part.free and part.name == source and part.offset == offset and part.size >= length
+        for part in parts
+    ):
+        raise ExternalRootError("planned external root extent is gone")
+    expected = external_target_identity_digest(
+        disk,
+        disk_size,
+        parts,
+        {
+            "kind": "free",
+            "source_identifier": source,
+            "offset_bytes": offset,
+            "length_bytes": length,
+        },
+    )
+    if target.get("identity_digest") != expected:
+        raise ExternalRootError("external root identity digest mismatch")
+    return target
+
+
 def collect_external_root_targets(
     installer,
     minimum_root_bytes,
@@ -137,33 +217,7 @@ def collect_external_root_targets(
         if not _is_uint64(disk_size) or disk_size == 0:
             raise ExternalRootError(f"invalid size for {disk}")
         parts = dutil.get_partitions(disk)
-        if not isinstance(parts, list) or not parts:
-            raise ExternalRootError(f"no partition map for {disk}")
-        # Free gaps are named after the preceding partition or the disk, so
-        # only real partitions must have distinct names.
-        seen = set()
-        for part in parts:
-            if (
-                not isinstance(getattr(part, "name", None), str)
-                or not PARTITION_IDENTIFIER.fullmatch(part.name)
-                or not _is_uint64(getattr(part, "offset", None))
-                or not _is_uint64(getattr(part, "size", None))
-                or part.size == 0
-                or part.offset + part.size > disk_size
-                or not isinstance(getattr(part, "free", None), bool)
-            ):
-                raise ExternalRootError(f"invalid partition map for {disk}")
-            if not part.free:
-                if part.name in seen:
-                    raise ExternalRootError(f"invalid partition map for {disk}")
-                seen.add(part.name)
-        previous_end = 0
-        for part in sorted(
-            (part for part in parts if not part.free), key=lambda part: part.offset
-        ):
-            if part.offset < previous_end:
-                raise ExternalRootError(f"invalid partition map for {disk}")
-            previous_end = part.offset + part.size
+        _validate_partition_map(disk, disk_size, parts)
         # `DiskUtil.get_partitions` synthesizes free gaps with GPT reserves
         # (40 * 512 header, 34 * 512 backup); a non-GPT disk's gaps are not
         # trustworthy, so they are never offered (same as the Swift mirror).

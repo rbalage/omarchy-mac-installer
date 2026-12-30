@@ -212,6 +212,64 @@
       }
     }
 
+    func testVerifyAcceptsAnUnchangedLayout() throws {
+      let disks = [
+        candidate(
+          "disk4", size: 64 * gib,
+          partitions: [part("disk4s1", offset: 2 * gib, size: 1 * gib, type: "EFI", uuid: "AAAA-1111")])
+      ]
+      let targets = try ExternalRootInventory.collectTargets(
+        disks: disks, systemDisk: "disk0",
+        minimumRootBytes: 10 * gib, recommendedRootBytes: 20 * gib, partAlign: mib
+      )
+      XCTAssertEqual(targets.count, 1)
+      let verified = try ExternalRootInventory.verify(target: targets[0], on: disks[0])
+      XCTAssertEqual(verified, targets[0])
+    }
+
+    func testVerifyFailsClosed() throws {
+      let disk = candidate(
+        "disk4", size: 64 * gib,
+        partitions: [part("disk4s1", offset: 2 * gib, size: 1 * gib, type: "EFI", uuid: "AAAA-1111")])
+      let targets = try ExternalRootInventory.collectTargets(
+        disks: [disk], systemDisk: "disk0",
+        minimumRootBytes: 10 * gib, recommendedRootBytes: 20 * gib, partAlign: mib
+      )
+      let target = targets[0]
+
+      func rebuilt(
+        digest: String? = nil, diskId: String? = nil, kind: String? = nil, length: UInt64? = nil
+      ) -> ExternalRootTarget {
+        ExternalRootTarget(
+          diskIdentifier: diskId ?? target.diskIdentifier,
+          kind: kind ?? target.kind,
+          sourceIdentifier: target.sourceIdentifier,
+          offsetBytes: target.offsetBytes,
+          lengthBytes: length ?? target.lengthBytes,
+          minimumInstallBytes: target.minimumInstallBytes,
+          recommendedInstallBytes: target.recommendedInstallBytes,
+          identityDigest: digest ?? target.identityDigest
+        )
+      }
+
+      XCTAssertThrowsError(
+        try ExternalRootInventory.verify(
+          target: rebuilt(digest: "sha256:" + String(repeating: "0", count: 64)), on: disk))
+      XCTAssertThrowsError(try ExternalRootInventory.verify(target: rebuilt(diskId: "disk5"), on: disk))
+      XCTAssertThrowsError(try ExternalRootInventory.verify(target: rebuilt(kind: "partition"), on: disk))
+      XCTAssertThrowsError(try ExternalRootInventory.verify(target: rebuilt(length: 64 * gib), on: disk))
+
+      // the same plan on a disk where the free extent is gone
+      let gone = candidate(
+        "disk4", size: 64 * gib,
+        partitions: [
+          part("disk4s1", offset: 2 * gib, size: 1 * gib, type: "EFI", uuid: "AAAA-1111"),
+          part("disk4s2", offset: 3 * gib, size: 40 * gib, type: "EFI"),
+        ]
+      )
+      XCTAssertThrowsError(try ExternalRootInventory.verify(target: target, on: gone))
+    }
+
     func testDiskAndPartitionIdentifiers() {
       XCTAssertTrue(ExternalRootInventory.isDiskIdentifier("disk12"))
       XCTAssertFalse(ExternalRootInventory.isDiskIdentifier("disk4s1"))

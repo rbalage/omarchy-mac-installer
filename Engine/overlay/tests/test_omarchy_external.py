@@ -14,6 +14,7 @@ from omarchy_external import (  # noqa: E402
     collect_external_root_targets,
     external_disks,
     external_target_identity_digest,
+    verify_external_root_target,
 )
 
 GIB = 1024**3
@@ -144,6 +145,40 @@ class ExternalRootTests(unittest.TestCase):
             "disk5", 64 * GIB, self.partitions["disk5"], small
         )
         self.assertNotEqual(digest, small["identity_digest"])
+
+    def test_verify_external_root_target_accepts_an_unchanged_layout(self):
+        targets = collect_external_root_targets(
+            self.installer, 10 * GIB, 20 * GIB, 1024**2
+        )
+        target = targets[0]
+        self.assertEqual(
+            verify_external_root_target("disk4", 64 * GIB, self.partitions["disk4"], target),
+            target,
+        )
+
+    def test_verify_external_root_target_fails_closed(self):
+        targets = collect_external_root_targets(
+            self.installer, 10 * GIB, 20 * GIB, 1024**2
+        )
+        target = targets[0]
+        real = part("disk4s1", 2 * GIB, 1 * GIB, type="EFI", uuid="AAAA-1111")
+        cases = (
+            ("digest mismatch", "disk4", 64 * GIB, self.partitions["disk4"],
+             dict(target, identity_digest="sha256:" + "0" * 64)),
+            ("another disk", "disk5", 64 * GIB, self.partitions["disk4"],
+             dict(target, disk_identifier="disk5")),
+            ("unsupported kind", "disk4", 64 * GIB, self.partitions["disk4"],
+             dict(target, kind="partition")),
+            ("extent gone", "disk4", 64 * GIB, [real], target),
+            ("extent moved", "disk4", 64 * GIB,
+             [real, part("disk4s1", 4 * GIB, 12 * GIB, free=True, type=None)], target),
+            ("past the disk", "disk4", 64 * GIB, self.partitions["disk4"],
+             dict(target, length_bytes=64 * GIB)),
+        )
+        for name, disk, size, live, candidate in cases:
+            with self.subTest(case=name):
+                with self.assertRaises(ExternalRootError):
+                    verify_external_root_target(disk, size, live, candidate)
 
     def test_free_gaps_are_not_offered_on_non_gpt_disks(self):
         installer = SimpleNamespace(

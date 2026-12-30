@@ -20,6 +20,7 @@ public enum ExternalRootError: Error, Equatable, Sendable {
   case invalidDiskSize(String)
   case noPartitionMap(String)
   case invalidPartitionMap(String)
+  case targetMismatch(String)
 }
 
 /// One external physical disk as seen by `diskutil list -plist external physical`
@@ -256,6 +257,61 @@ public enum ExternalRootInventory {
       }
     }
     return targets
+  }
+
+  /// Re-verifies a planned target against the live disk right before the
+  /// extent is turned into the Root partition. Fails closed when the disk, the
+  /// free extent or any existing partition no longer matches the plan.
+  public static func verify(
+    target: ExternalRootTarget,
+    on disk: ExternalDiskCandidate
+  ) throws -> ExternalRootTarget {
+    guard disk.sizeBytes > 0 else { throw ExternalRootError.invalidDiskSize(disk.identifier) }
+    guard !disk.partitions.isEmpty else { throw ExternalRootError.noPartitionMap(disk.identifier) }
+    var seen = Set<String>()
+    for part in disk.partitions {
+      let end = part.offsetBytes.addingReportingOverflow(part.sizeBytes)
+      guard isPartitionIdentifier(part.identifier),
+        part.sizeBytes > 0,
+        !end.overflow,
+        end.partialValue <= disk.sizeBytes,
+        seen.insert(part.identifier).inserted
+      else { throw ExternalRootError.invalidPartitionMap(disk.identifier) }
+    }
+    guard
+      zip(disk.partitions, disk.partitions.dropFirst()).allSatisfy({
+        $0.endBytes <= $1.offsetBytes
+      })
+    else { throw ExternalRootError.invalidPartitionMap(disk.identifier) }
+    guard target.diskIdentifier == disk.identifier else {
+      throw ExternalRootError.targetMismatch("another disk")
+    }
+    guard target.kind == "free", isPartitionIdentifier(target.sourceIdentifier) else {
+      throw ExternalRootError.targetMismatch("unsupported kind or source")
+    }
+    guard target.lengthBytes > 0, target.offsetBytes <= disk.sizeBytes,
+      disk.sizeBytes - target.offsetBytes >= target.lengthBytes
+    else { throw ExternalRootError.targetMismatch("extent past the disk") }
+    guard
+      segments(for: disk).contains(where: { segment in
+        guard case .freeSpace(let after, let offset, let size) = segment else { return false }
+        return after == target.sourceIdentifier && offset == target.offsetBytes
+          && size >= target.lengthBytes
+      })
+    else { throw ExternalRootError.targetMismatch("extent gone") }
+    let digest = identityDigest(
+      diskIdentifier: disk.identifier,
+      diskSizeBytes: disk.sizeBytes,
+      partitions: disk.partitions,
+      kind: target.kind,
+      sourceIdentifier: target.sourceIdentifier,
+      offsetBytes: target.offsetBytes,
+      lengthBytes: target.lengthBytes
+    )
+    guard digest == target.identityDigest else {
+      throw ExternalRootError.targetMismatch("digest mismatch")
+    }
+    return target
   }
 
   /// Builds the candidates from the `diskutil` plists: the
